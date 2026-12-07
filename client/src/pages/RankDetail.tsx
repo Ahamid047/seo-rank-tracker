@@ -1,8 +1,28 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
+/* eslint-disable react-hooks/exhaustive-deps */
 import { useState, useEffect, useRef } from "react";
 import { useParams, Link } from "react-router-dom";
-import { ArrowLeft, Target, Globe, Clock, TrendingUp, TrendingDown, Minus, RefreshCw, AlertCircle, ExternalLink, Trophy, Users, Calendar, Loader2 } from "lucide-react";
-import { dummyWebsiteRanking } from "../assets/assets";
+import {
+    ArrowLeft,
+    Target,
+    Globe,
+    Clock,
+    TrendingUp,
+    TrendingDown,
+    Minus,
+    RefreshCw,
+    AlertCircle,
+    ExternalLink,
+    Trophy,
+    Users,
+    Calendar,
+    Loader2,
+    Sparkles,
+    Lightbulb,
+    CheckCircle2,
+    Circle,
+} from "lucide-react";
+import toast from "react-hot-toast";
+import api from "../lib/api";
 
 interface RankHistoryEntry {
     date: string;
@@ -20,6 +40,37 @@ interface Competitor {
     snippet: string;
 }
 
+interface ForecastPoint {
+    dayOffset: number;
+    date: string;
+    predictedPosition: number;
+    lowerBound: number;
+    upperBound: number;
+}
+
+interface PredictionData {
+    projected7d: number | null;
+    projected14d: number | null;
+    projected30d: number | null;
+    optimizedProjected30d: number | null;
+    trend: "improving" | "declining" | "stable";
+    velocity: number;
+    confidence: number;
+    summary: string;
+    factors: string[];
+    forecastSeries: ForecastPoint[];
+}
+
+interface RecommendationItem {
+    priority: "high" | "medium" | "low";
+    category: string;
+    title: string;
+    description: string;
+    expectedImpact: string;
+    estimatedGain: number;
+    status: "pending" | "applied";
+}
+
 interface TrackingData {
     _id: string;
     keyword: string;
@@ -31,9 +82,23 @@ interface TrackingData {
     positionChange: number;
     rankHistory: RankHistoryEntry[];
     competitors: Competitor[];
+    prediction?: PredictionData;
+    recommendations?: RecommendationItem[];
+    pageAuditSnapshot?: {
+        seoScore: number | null;
+        keywordInTitle: boolean;
+        keywordInDescription: boolean;
+        keywordInH1: boolean;
+        keywordInUrl: boolean;
+        keywordDensity: number;
+        wordCount: number;
+        loadTime: number;
+        missingAltCount: number;
+    };
     active: boolean;
     lastChecked: string | null;
     status: string;
+    source?: string;
     createdAt: string;
 }
 
@@ -42,23 +107,53 @@ export default function RankDetail() {
     const [tracking, setTracking] = useState<TrackingData | null>(null);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
+    const [togglingRec, setTogglingRec] = useState<number | null>(null);
     const [activeTab, setActiveTab] = useState("overview");
     const chartRef = useRef<HTMLCanvasElement>(null);
 
-    const fetchTracking = async () => {
-        setTimeout(() => {
-            setTracking(dummyWebsiteRanking);
-            setLoading(false);
-        }, 1000);
-    };
+    useEffect(() => {
+        if (!id) return;
+        let active = true;
+        api.get(`/ranks/${id}`)
+            .then(({ data }) => {
+                if (active) setTracking(data.tracking);
+            })
+            .catch(() => {
+                if (active) setTracking(null);
+            })
+            .finally(() => {
+                if (active) setLoading(false);
+            });
+        return () => {
+            active = false;
+        };
+    }, [id]);
 
     const handleRefresh = async () => {
         if (!tracking) return;
         setRefreshing(true);
-        setTimeout(() => {
-            setTracking(dummyWebsiteRanking);
+        try {
+            const { data } = await api.post(`/ranks/${tracking._id}/refresh`);
+            setTracking(data.tracking);
+            toast.success("Rank, prediction, and recommendations updated!");
+        } catch {
+            toast.error("Failed to refresh ranking");
+        } finally {
             setRefreshing(false);
-        }, 1000);
+        }
+    };
+
+    const handleToggleRecommendation = async (index: number) => {
+        if (!tracking) return;
+        setTogglingRec(index);
+        try {
+            const { data } = await api.patch(`/ranks/${tracking._id}/recommendations/${index}`);
+            setTracking(data.tracking);
+        } catch {
+            toast.error("Failed to update recommendation status");
+        } finally {
+            setTogglingRec(null);
+        }
     };
 
     const drawChart = () => {
@@ -68,13 +163,17 @@ export default function RankDetail() {
         const ctx = canvas.getContext("2d");
         if (!ctx) return;
 
-        const history = tracking.rankHistory.filter((h) => h.position !== null).sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+        const history = tracking.rankHistory
+            .filter((h) => h.position !== null)
+            .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
-        if (history.length === 0) return;
+        const forecast = tracking.prediction?.forecastSeries || [];
+        if (history.length === 0 && forecast.length === 0) return;
 
-        // High DPI support
         const dpr = window.devicePixelRatio || 1;
         const rect = canvas.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) return;
+
         canvas.width = rect.width * dpr;
         canvas.height = rect.height * dpr;
         ctx.scale(dpr, dpr);
@@ -85,22 +184,25 @@ export default function RankDetail() {
         const chartW = w - padding.left - padding.right;
         const chartH = h - padding.top - padding.bottom;
 
-        // Clear
         ctx.clearRect(0, 0, w, h);
 
-        // Find range (invert: position 1 = top)
-        const positions = history.map((h) => h.position!);
-        const minPos = Math.max(1, Math.min(...positions) - 2);
-        const maxPos = Math.max(...positions) + 2;
+        const allPositions = [
+            ...history.map((e) => e.position!),
+            ...forecast.map((f) => f.predictedPosition),
+            ...forecast.map((f) => f.lowerBound),
+            ...forecast.map((f) => f.upperBound),
+        ];
+        const minPos = Math.max(1, Math.min(...allPositions) - 2);
+        const maxPos = Math.max(...allPositions) + 2;
 
-        // Dynamic colors from theme
         const styles = getComputedStyle(document.documentElement);
         const borderColor = styles.getPropertyValue("--border").trim() || "rgba(128,128,128,0.2)";
         const primaryColor = styles.getPropertyValue("--accent").trim() || "#3b82f6";
+        const forecastColor = styles.getPropertyValue("--success").trim() || "#10b981";
         const textColor = styles.getPropertyValue("--muted-foreground").trim() || "rgba(128,128,128,0.5)";
         const bgColor = styles.getPropertyValue("--background").trim() || "#ffffff";
 
-        // Draw grid
+        // Grid & Y labels
         ctx.strokeStyle = borderColor;
         ctx.lineWidth = 1;
         const gridLines = 5;
@@ -111,7 +213,6 @@ export default function RankDetail() {
             ctx.lineTo(w - padding.right, y);
             ctx.stroke();
 
-            // Labels (inverted: top = lowest position number)
             const posVal = Math.round(minPos + ((maxPos - minPos) / gridLines) * i);
             ctx.fillStyle = textColor;
             ctx.font = "11px Outfit";
@@ -119,61 +220,107 @@ export default function RankDetail() {
             ctx.fillText(`#${posVal}`, padding.left - 8, y + 4);
         }
 
-        // Draw date labels
+        const totalPoints = history.length + forecast.length;
+        const getX = (idx: number) => padding.left + (chartW / Math.max(totalPoints - 1, 1)) * idx;
+        const getY = (pos: number) => {
+            const yNorm = (pos - minPos) / Math.max(1, maxPos - minPos);
+            return padding.top + yNorm * chartH;
+        };
+
+        // Combined date labels
+        const allDates = [
+            ...history.map((e) => new Date(e.date)),
+            ...forecast.map((f) => new Date(f.date)),
+        ];
         ctx.fillStyle = textColor;
         ctx.font = "10px Outfit";
         ctx.textAlign = "center";
-        const maxLabels = Math.min(history.length, 7);
-        const labelStep = Math.max(1, Math.floor(history.length / maxLabels));
-        for (let i = 0; i < history.length; i += labelStep) {
-            const x = padding.left + (chartW / Math.max(history.length - 1, 1)) * i;
-            const date = new Date(history[i].date);
-            ctx.fillText(`${date.getMonth() + 1}/${date.getDate()}`, x, h - padding.bottom + 20);
+        const maxLabels = Math.min(allDates.length, 7);
+        const labelStep = Math.max(1, Math.floor(allDates.length / maxLabels));
+        for (let i = 0; i < allDates.length; i += labelStep) {
+            const d = allDates[i];
+            const isFuture = i >= history.length;
+            ctx.fillStyle = isFuture ? forecastColor : textColor;
+            ctx.fillText(`${d.getMonth() + 1}/${d.getDate()}`, getX(i), h - padding.bottom + 20);
         }
 
-        // Draw line
-        ctx.beginPath();
-        ctx.strokeStyle = primaryColor;
-        ctx.lineWidth = 2.5;
-        ctx.lineJoin = "round";
-        ctx.lineCap = "round";
+        // Confidence band for forecast
+        if (history.length > 0 && forecast.length > 0) {
+            const anchorIdx = history.length - 1;
+            const anchorPos = history[anchorIdx].position!;
 
+            ctx.beginPath();
+            ctx.moveTo(getX(anchorIdx), getY(anchorPos));
+            forecast.forEach((f, idx) => {
+                ctx.lineTo(getX(history.length + idx), getY(f.lowerBound));
+            });
+            for (let idx = forecast.length - 1; idx >= 0; idx--) {
+                ctx.lineTo(getX(history.length + idx), getY(forecast[idx].upperBound));
+            }
+            ctx.lineTo(getX(anchorIdx), getY(anchorPos));
+            ctx.closePath();
+            ctx.fillStyle = "rgba(16, 185, 129, 0.12)";
+            ctx.fill();
+        }
+
+        // Historical solid line
+        if (history.length > 0) {
+            ctx.beginPath();
+            ctx.strokeStyle = primaryColor;
+            ctx.lineWidth = 2.5;
+            ctx.lineJoin = "round";
+            ctx.lineCap = "round";
+            history.forEach((entry, i) => {
+                const x = getX(i);
+                const y = getY(entry.position!);
+                if (i === 0) ctx.moveTo(x, y);
+                else ctx.lineTo(x, y);
+            });
+            ctx.stroke();
+
+            // Gradient under history
+            const gradient = ctx.createLinearGradient(0, padding.top, 0, h - padding.bottom);
+            gradient.addColorStop(0, "rgba(59, 130, 246, 0.15)");
+            gradient.addColorStop(1, "rgba(59, 130, 246, 0)");
+            ctx.beginPath();
+            history.forEach((entry, i) => {
+                const x = getX(i);
+                const y = getY(entry.position!);
+                if (i === 0) ctx.moveTo(x, y);
+                else ctx.lineTo(x, y);
+            });
+            ctx.lineTo(getX(history.length - 1), h - padding.bottom);
+            ctx.lineTo(getX(0), h - padding.bottom);
+            ctx.closePath();
+            ctx.fillStyle = gradient;
+            ctx.fill();
+        }
+
+        // Predicted dashed line
+        if (forecast.length > 0) {
+            ctx.save();
+            ctx.setLineDash([6, 5]);
+            ctx.beginPath();
+            ctx.strokeStyle = forecastColor;
+            ctx.lineWidth = 2.5;
+            if (history.length > 0) {
+                const anchorIdx = history.length - 1;
+                ctx.moveTo(getX(anchorIdx), getY(history[anchorIdx].position!));
+            }
+            forecast.forEach((f, idx) => {
+                const x = getX(history.length + idx);
+                const y = getY(f.predictedPosition);
+                if (idx === 0 && history.length === 0) ctx.moveTo(x, y);
+                else ctx.lineTo(x, y);
+            });
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        // Historical dots
         history.forEach((entry, i) => {
-            const x = padding.left + (chartW / Math.max(history.length - 1, 1)) * i;
-            const yNorm = (entry.position! - minPos) / (maxPos - minPos);
-            const y = padding.top + yNorm * chartH;
-
-            if (i === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-        });
-        ctx.stroke();
-
-        // Draw gradient fill
-        const gradient = ctx.createLinearGradient(0, padding.top, 0, h - padding.bottom);
-        // Using accent rgb roughly (59, 130, 246)
-        gradient.addColorStop(0, "rgba(59, 130, 246, 0.15)");
-        gradient.addColorStop(1, "rgba(59, 130, 246, 0)");
-
-        ctx.beginPath();
-        history.forEach((entry, i) => {
-            const x = padding.left + (chartW / Math.max(history.length - 1, 1)) * i;
-            const yNorm = (entry.position! - minPos) / (maxPos - minPos);
-            const y = padding.top + yNorm * chartH;
-            if (i === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-        });
-        ctx.lineTo(padding.left + chartW, h - padding.bottom);
-        ctx.lineTo(padding.left, h - padding.bottom);
-        ctx.closePath();
-        ctx.fillStyle = gradient;
-        ctx.fill();
-
-        // Draw dots
-        history.forEach((entry, i) => {
-            const x = padding.left + (chartW / Math.max(history.length - 1, 1)) * i;
-            const yNorm = (entry.position! - minPos) / (maxPos - minPos);
-            const y = padding.top + yNorm * chartH;
-
+            const x = getX(i);
+            const y = getY(entry.position!);
             ctx.beginPath();
             ctx.arc(x, y, 4, 0, Math.PI * 2);
             ctx.fillStyle = primaryColor;
@@ -184,7 +331,21 @@ export default function RankDetail() {
             ctx.fill();
         });
 
-        // Y-axis label
+        // Forecast dots
+        forecast.forEach((f, idx) => {
+            const x = getX(history.length + idx);
+            const y = getY(f.predictedPosition);
+            ctx.beginPath();
+            ctx.arc(x, y, 4, 0, Math.PI * 2);
+            ctx.fillStyle = forecastColor;
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(x, y, 2, 0, Math.PI * 2);
+            ctx.fillStyle = bgColor;
+            ctx.fill();
+        });
+
+        // Y-axis title
         ctx.save();
         ctx.translate(12, h / 2);
         ctx.rotate(-Math.PI / 2);
@@ -201,8 +362,8 @@ export default function RankDetail() {
         return { icon: <Minus size={16} />, text: "—", class: "text-muted-foreground" };
     };
 
-    const getPositionColor = (pos: number | null) => {
-        if (pos === null) return "text-muted-foreground";
+    const getPositionColor = (pos: number | null | undefined) => {
+        if (!pos) return "text-muted-foreground";
         if (pos <= 3) return "text-emerald-500";
         if (pos <= 10) return "text-primary";
         if (pos <= 20) return "text-accent";
@@ -210,11 +371,7 @@ export default function RankDetail() {
     };
 
     useEffect(() => {
-        (async () => await fetchTracking())();
-    }, [id]);
-
-    useEffect(() => {
-        if (tracking && tracking.rankHistory.length > 0 && chartRef.current) {
+        if (tracking && (activeTab === "overview" || activeTab === "predictions")) {
             drawChart();
         }
     }, [tracking, activeTab]);
@@ -242,8 +399,14 @@ export default function RankDetail() {
     }
 
     const change = getChangeIndicator(tracking.positionChange);
+    const pred = tracking.prediction;
+    const recs = tracking.recommendations || [];
+    const pendingRecsCount = recs.filter((r) => r.status !== "applied").length;
+
     const tabs = [
         { id: "overview", label: "Overview" },
+        { id: "predictions", label: "Rank Prediction" },
+        { id: "recommendations", label: `Optimization (${pendingRecsCount})` },
         { id: "competitors", label: `Competitors (${tracking.competitors.length})` },
         { id: "history", label: "History" },
     ];
@@ -262,17 +425,18 @@ export default function RankDetail() {
                             <h1 className="text-2xl sm:text-3xl font-medium text-foreground">
                                 "<span className="gradient-text">{tracking.keyword}</span>"
                             </h1>
-                            <div className="flex items-center gap-2 mt-1 text-sm text-muted-foreground">
+                            <div className="flex items-center gap-2 mt-1 text-sm text-muted-foreground flex-wrap">
                                 <Globe size={14} />
                                 <span>{tracking.domain}</span>
                                 <a href={tracking.url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline flex items-center gap-1">
                                     Visit <ExternalLink size={12} />
                                 </a>
+                                {tracking.source && <span className="text-xs px-2 py-0.5 rounded-full bg-muted">Source: {tracking.source}</span>}
                             </div>
                         </div>
                         <button onClick={handleRefresh} disabled={refreshing || tracking.status === "checking"} className="glass px-4 py-2.5 rounded-xl text-sm font-medium flex items-center gap-2 hover:bg-muted/50 transition-all disabled:opacity-50 self-start text-foreground">
                             <RefreshCw size={16} className={refreshing ? "animate-spin" : ""} />
-                            Refresh Now
+                            Check Rank & Re-Forecast
                         </button>
                     </div>
                 </div>
@@ -284,8 +448,19 @@ export default function RankDetail() {
                             <Target size={14} />
                             Current Position
                         </p>
-                        {tracking.status === "checking" ? <Loader2 size={32} className="animate-spin mx-auto text-primary" /> : <p className={`text-4xl font-bold ${getPositionColor(tracking.currentPosition)}`}>{tracking.currentPosition ? `#${tracking.currentPosition}` : "Not Ranked"}</p>}
+                        <p className={`text-4xl font-bold ${getPositionColor(tracking.currentPosition)}`}>{tracking.currentPosition ? `#${tracking.currentPosition}` : "Not Ranked"}</p>
                         {tracking.currentPage && <p className="text-xs text-muted-foreground mt-1">Page {tracking.currentPage}</p>}
+                    </div>
+
+                    <div className="glass rounded-2xl p-6 text-center">
+                        <p className="text-xs text-muted-foreground mb-2 flex items-center justify-center gap-1">
+                            <Sparkles size={14} className="text-accent" />
+                            30-Day Prediction
+                        </p>
+                        <p className={`text-3xl font-bold ${getPositionColor(pred?.projected30d)}`}>{pred?.projected30d ? `#${pred.projected30d}` : "—"}</p>
+                        <p className="text-xs text-muted-foreground mt-1">
+                            {pred?.optimizedProjected30d ? `Up to #${pred.optimizedProjected30d} if optimized` : "Forecasted"}
+                        </p>
                     </div>
 
                     <div className="glass rounded-2xl p-6 text-center">
@@ -306,16 +481,7 @@ export default function RankDetail() {
                             Best Position
                         </p>
                         <p className={`text-3xl font-bold ${getPositionColor(tracking.bestPosition)}`}>{tracking.bestPosition ? `#${tracking.bestPosition}` : "—"}</p>
-                        <p className="text-xs text-muted-foreground mt-1">all time</p>
-                    </div>
-
-                    <div className="glass rounded-2xl p-6 text-center">
-                        <p className="text-xs text-muted-foreground mb-2 flex items-center justify-center gap-1">
-                            <Calendar size={14} />
-                            Data Points
-                        </p>
-                        <p className="text-3xl font-bold text-accent">{tracking.rankHistory.length}</p>
-                        <p className="text-xs text-muted-foreground mt-1">{tracking.lastChecked ? `Last: ${new Date(tracking.lastChecked).toLocaleDateString()}` : "Never checked"}</p>
+                        <p className="text-xs text-muted-foreground mt-1">{tracking.rankHistory.length} check(s) recorded</p>
                     </div>
                 </div>
 
@@ -337,12 +503,22 @@ export default function RankDetail() {
                 <div key={activeTab}>
                     {activeTab === "overview" && (
                         <div className="space-y-6">
-                            {/* Ranking Chart */}
+                            {/* Ranking History + Forecast Chart */}
                             <div className="glass rounded-2xl p-6">
-                                <h3 className="text-lg font-semibold text-foreground mb-4 flex items-center gap-2">
-                                    <TrendingUp size={20} className="text-primary" />
-                                    Ranking History
-                                </h3>
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+                                    <h3 className="text-lg font-semibold text-foreground flex items-center gap-2">
+                                        <TrendingUp size={20} className="text-primary" />
+                                        Ranking History & 30-Day Forecast
+                                    </h3>
+                                    <div className="flex items-center gap-4 text-xs text-muted-foreground">
+                                        <span className="flex items-center gap-1.5">
+                                            <span className="w-3 h-0.5 bg-accent inline-block" /> Historical
+                                        </span>
+                                        <span className="flex items-center gap-1.5">
+                                            <span className="w-3 h-0.5 bg-emerald-500 inline-block border-t border-dashed" /> Predicted
+                                        </span>
+                                    </div>
+                                </div>
                                 {tracking.rankHistory.filter((h) => h.position !== null).length > 0 ? (
                                     <div className="relative" style={{ height: "300px" }}>
                                         <canvas ref={chartRef} style={{ width: "100%", height: "100%" }} className="rounded-xl" />
@@ -350,10 +526,71 @@ export default function RankDetail() {
                                 ) : (
                                     <div className="text-center py-12 text-muted-foreground">
                                         <Calendar size={32} className="mx-auto mb-2 opacity-50" />
-                                        <p className="text-sm">No ranking data yet. Check back after the daily tracking runs.</p>
+                                        <p className="text-sm">No ranking data yet.</p>
                                     </div>
                                 )}
-                                <p className="text-xs text-muted-foreground mt-3 text-center">↑ Lower position number = higher rank. Updated daily at 6:00 AM UTC.</p>
+                                <p className="text-xs text-muted-foreground mt-3 text-center">↑ Lower position number = higher rank. Shaded green band shows predicted confidence interval.</p>
+                            </div>
+
+                            {/* Quick Prediction & Top Recommendations Preview */}
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                                {pred && (
+                                    <div className="glass rounded-2xl p-6">
+                                        <div className="flex items-center justify-between mb-3">
+                                            <h3 className="text-lg font-semibold text-foreground flex items-center gap-2">
+                                                <Sparkles size={20} className="text-accent" />
+                                                Rank Prediction Summary
+                                            </h3>
+                                            <button onClick={() => setActiveTab("predictions")} className="text-sm text-primary hover:underline">
+                                                Details →
+                                            </button>
+                                        </div>
+                                        <p className="text-sm text-muted-foreground mb-4">{pred.summary}</p>
+                                        <div className="grid grid-cols-3 gap-3 text-center">
+                                            <div className="bg-muted/40 border border-border rounded-xl p-3">
+                                                <p className="text-xl font-bold text-foreground">{pred.projected7d ? `#${pred.projected7d}` : "—"}</p>
+                                                <p className="text-[11px] text-muted-foreground">7 Days</p>
+                                            </div>
+                                            <div className="bg-muted/40 border border-border rounded-xl p-3">
+                                                <p className="text-xl font-bold text-accent">{pred.projected14d ? `#${pred.projected14d}` : "—"}</p>
+                                                <p className="text-[11px] text-muted-foreground">14 Days</p>
+                                            </div>
+                                            <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-3">
+                                                <p className="text-xl font-bold text-emerald-500">{pred.optimizedProjected30d ? `#${pred.optimizedProjected30d}` : "—"}</p>
+                                                <p className="text-[11px] text-muted-foreground">Optimized 30d</p>
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+
+                                <div className="glass rounded-2xl p-6">
+                                    <div className="flex items-center justify-between mb-3">
+                                        <h3 className="text-lg font-semibold text-foreground flex items-center gap-2">
+                                            <Lightbulb size={20} className="text-warning" />
+                                            Top Optimization Fixes
+                                        </h3>
+                                        <button onClick={() => setActiveTab("recommendations")} className="text-sm text-primary hover:underline">
+                                            View All ({recs.length}) →
+                                        </button>
+                                    </div>
+                                    {recs.length > 0 ? (
+                                        <div className="space-y-2.5">
+                                            {recs.slice(0, 3).map((rec, i) => (
+                                                <div key={i} className="p-3 rounded-xl bg-muted/40 border border-border flex items-start justify-between gap-3">
+                                                    <div className="min-w-0">
+                                                        <p className="text-sm font-medium text-foreground truncate">{rec.title}</p>
+                                                        <p className="text-xs text-muted-foreground">{rec.category} · {rec.expectedImpact}</p>
+                                                    </div>
+                                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase shrink-0 ${rec.priority === "high" ? "severity-critical" : rec.priority === "medium" ? "severity-warning" : "severity-info"}`}>
+                                                        {rec.priority}
+                                                    </span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    ) : (
+                                        <p className="text-sm text-muted-foreground">Page is well-optimized for this keyword.</p>
+                                    )}
+                                </div>
                             </div>
 
                             {/* Top 3 Competitors Preview */}
@@ -388,6 +625,144 @@ export default function RankDetail() {
                                             </div>
                                         ))}
                                     </div>
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {activeTab === "predictions" && (
+                        <div className="space-y-6">
+                            <div className="glass rounded-2xl p-6">
+                                <h3 className="text-lg font-semibold text-foreground mb-2 flex items-center gap-2">
+                                    <Sparkles size={20} className="text-accent" />
+                                    Predictive Ranking Trajectory
+                                </h3>
+                                <p className="text-sm text-muted-foreground mb-6">{pred?.summary || "Forecasting based on ranking history and on-page SEO readiness."}</p>
+
+                                <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 mb-6">
+                                    <div className="bg-muted/40 border border-border rounded-xl p-4 text-center">
+                                        <p className="text-2xl font-bold text-foreground">{pred?.projected7d ? `#${pred.projected7d}` : "—"}</p>
+                                        <p className="text-xs text-muted-foreground mt-1">7-Day Forecast</p>
+                                    </div>
+                                    <div className="bg-muted/40 border border-border rounded-xl p-4 text-center">
+                                        <p className="text-2xl font-bold text-foreground">{pred?.projected14d ? `#${pred.projected14d}` : "—"}</p>
+                                        <p className="text-xs text-muted-foreground mt-1">14-Day Forecast</p>
+                                    </div>
+                                    <div className="bg-accent/10 border border-accent/20 rounded-xl p-4 text-center">
+                                        <p className="text-2xl font-bold text-accent">{pred?.projected30d ? `#${pred.projected30d}` : "—"}</p>
+                                        <p className="text-xs text-muted-foreground mt-1">30-Day Baseline</p>
+                                    </div>
+                                    <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-4 text-center">
+                                        <p className="text-2xl font-bold text-emerald-500">{pred?.optimizedProjected30d ? `#${pred.optimizedProjected30d}` : "—"}</p>
+                                        <p className="text-xs text-muted-foreground mt-1">30-Day Optimized</p>
+                                    </div>
+                                    <div className="bg-muted/40 border border-border rounded-xl p-4 text-center">
+                                        <p className="text-2xl font-bold text-primary">{pred?.confidence ?? 50}%</p>
+                                        <p className="text-xs text-muted-foreground mt-1">Model Confidence</p>
+                                    </div>
+                                </div>
+
+                                <div className="relative mb-4" style={{ height: "280px" }}>
+                                    <canvas ref={chartRef} style={{ width: "100%", height: "100%" }} className="rounded-xl" />
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                                <div className="glass rounded-2xl p-6">
+                                    <h4 className="text-base font-semibold text-foreground mb-3">Forecast Drivers</h4>
+                                    <ul className="space-y-2.5">
+                                        {(pred?.factors || []).map((f, idx) => (
+                                            <li key={idx} className="text-sm text-muted-foreground flex items-start gap-2">
+                                                <span className="text-accent mt-0.5">•</span>
+                                                <span>{f}</span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </div>
+
+                                {tracking.pageAuditSnapshot && (
+                                    <div className="glass rounded-2xl p-6">
+                                        <h4 className="text-base font-semibold text-foreground mb-3">On-Page Keyword Signals</h4>
+                                        <div className="grid grid-cols-2 gap-3 text-sm">
+                                            {[
+                                                { label: "Keyword in Title", ok: tracking.pageAuditSnapshot.keywordInTitle },
+                                                { label: "Keyword in H1", ok: tracking.pageAuditSnapshot.keywordInH1 },
+                                                { label: "Keyword in Meta Desc", ok: tracking.pageAuditSnapshot.keywordInDescription },
+                                                { label: "Keyword in URL", ok: tracking.pageAuditSnapshot.keywordInUrl },
+                                            ].map((sig) => (
+                                                <div key={sig.label} className="p-3 rounded-xl bg-muted/40 border border-border flex items-center justify-between">
+                                                    <span className="text-muted-foreground text-xs">{sig.label}</span>
+                                                    <span className={`text-xs font-semibold ${sig.ok ? "text-emerald-500" : "text-danger"}`}>{sig.ok ? "Yes" : "No"}</span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                        <div className="mt-3 flex items-center justify-between text-xs text-muted-foreground px-1">
+                                            <span>Keyword Density: {tracking.pageAuditSnapshot.keywordDensity}%</span>
+                                            <span>SEO Score: {tracking.pageAuditSnapshot.seoScore ?? "—"}/100</span>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
+                    {activeTab === "recommendations" && (
+                        <div className="glass rounded-2xl p-6">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-6">
+                                <div>
+                                    <h3 className="text-lg font-semibold text-foreground flex items-center gap-2">
+                                        <Lightbulb size={20} className="text-warning" />
+                                        Optimization Recommendations for "{tracking.keyword}"
+                                    </h3>
+                                    <p className="text-xs text-muted-foreground mt-1">Mark recommendations as applied after updating your page to track remaining ranking upside.</p>
+                                </div>
+                                {pred?.optimizedProjected30d && (
+                                    <span className="text-xs px-3 py-1.5 rounded-full bg-emerald-500/15 text-emerald-500 font-medium self-start">
+                                        Target if applied: #{pred.optimizedProjected30d}
+                                    </span>
+                                )}
+                            </div>
+
+                            {recs.length > 0 ? (
+                                <div className="space-y-3">
+                                    {recs.map((rec, i) => (
+                                        <div key={i} className={`rounded-xl p-4 border transition-all ${rec.status === "applied" ? "bg-emerald-500/5 border-emerald-500/30 opacity-80" : "bg-muted/30 border-border"}`}>
+                                            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                                                <div className="flex-1">
+                                                    <div className="flex items-center gap-2 flex-wrap mb-1">
+                                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase ${rec.priority === "high" ? "severity-critical" : rec.priority === "medium" ? "severity-warning" : "severity-info"}`}>
+                                                            {rec.priority} priority
+                                                        </span>
+                                                        <span className="text-xs text-muted-foreground">{rec.category}</span>
+                                                        {rec.expectedImpact && (
+                                                            <span className="text-xs text-emerald-500 font-medium">{rec.expectedImpact}</span>
+                                                        )}
+                                                    </div>
+                                                    <h4 className={`text-sm font-semibold text-foreground ${rec.status === "applied" ? "line-through" : ""}`}>{rec.title}</h4>
+                                                    <p className="text-sm text-muted-foreground mt-1 leading-relaxed">{rec.description}</p>
+                                                </div>
+                                                <button
+                                                    onClick={() => handleToggleRecommendation(i)}
+                                                    disabled={togglingRec === i}
+                                                    className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 shrink-0 transition-colors ${rec.status === "applied" ? "bg-emerald-500/20 text-emerald-500" : "bg-muted hover:bg-muted/80 text-foreground"}`}
+                                                >
+                                                    {togglingRec === i ? (
+                                                        <Loader2 size={14} className="animate-spin" />
+                                                    ) : rec.status === "applied" ? (
+                                                        <CheckCircle2 size={14} />
+                                                    ) : (
+                                                        <Circle size={14} />
+                                                    )}
+                                                    {rec.status === "applied" ? "Applied" : "Mark Applied"}
+                                                </button>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            ) : (
+                                <div className="text-center py-12 text-muted-foreground">
+                                    <CheckCircle2 size={32} className="mx-auto mb-2 text-emerald-500" />
+                                    <p className="text-sm">No outstanding optimization issues found for this keyword!</p>
                                 </div>
                             )}
                         </div>
@@ -482,7 +857,7 @@ export default function RankDetail() {
                             ) : (
                                 <div className="text-center py-12 text-muted-foreground">
                                     <Calendar size={32} className="mx-auto mb-2 opacity-50" />
-                                    <p className="text-sm">No history data yet. Data will appear after the first rank check.</p>
+                                    <p className="text-sm">No history data yet.</p>
                                 </div>
                             )}
                         </div>

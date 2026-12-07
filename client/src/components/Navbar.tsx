@@ -1,16 +1,18 @@
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useTheme } from "../context/ThemeContext";
+import { useAuth } from "../context/AuthContext";
 import { Search, BarChart3, History, LogOut, Menu, X, Target, Sun, Moon, ChartNoAxesColumnIcon } from "lucide-react";
 import { useState } from "react";
 
 export default function Navbar() {
-    const { user } = { user: { name: "Abdul", email: "abdul@example.com", plan: "PRO" } };
+    const { user, logout } = useAuth();
     const { theme, setTheme } = useTheme();
     const navigate = useNavigate();
     const location = useLocation();
     const [mobileOpen, setMobileOpen] = useState(false);
 
     const handleLogout = () => {
+        logout();
         navigate("/");
     };
 
@@ -24,7 +26,7 @@ export default function Navbar() {
     ];
 
     return (
-        <nav className="fixed top-0 w-full bg-background/70 backdrop-blur-lg z-50">
+        <nav className="fixed top-0 w-full bg-background/70 backdrop-blur-lg z-50 border-b border-border/50">
             <div className="max-w-7xl mx-auto px-4 sm:px-6">
                 <div className="flex items-center justify-between h-16">
                     {/* Logo */}

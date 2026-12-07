@@ -1,16 +1,48 @@
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Mail, Lock, Loader2, ChartNoAxesColumnIcon, User2Icon } from "lucide-react";
+import toast from "react-hot-toast";
+import { useAuth } from "../context/AuthContext";
 
 export default function Login({ state }: { state: string }) {
     const [isLoginState, setIsLoginState] = useState(state === "login");
     const [name, setName] = useState("");
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
-    const [loading] = useState(false);
+    const [loading, setLoading] = useState(false);
 
-    const handleSubmit = async (e: React.SubmitEvent) => {
+    const { login, register, user } = useAuth();
+    const navigate = useNavigate();
+    const location = useLocation();
+    const redirectTo = (location.state as { from?: string } | null)?.from || "/dashboard";
+
+    useEffect(() => {
+        if (user) {
+            navigate(redirectTo, { replace: true });
+        }
+    }, [user, navigate, redirectTo]);
+
+    const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        setLoading(true);
+        try {
+            if (isLoginState) {
+                await login(email, password);
+                toast.success("Welcome back!");
+            } else {
+                await register(name, email, password);
+                toast.success("Account created!");
+            }
+            navigate(redirectTo, { replace: true });
+        } catch (err: unknown) {
+            const msg =
+                (err as { response?: { data?: { message?: string } }; message?: string })?.response?.data?.message ||
+                (err as { message?: string })?.message ||
+                "Authentication failed";
+            toast.error(msg);
+        } finally {
+            setLoading(false);
+        }
     };
 
     return (
@@ -28,12 +60,12 @@ export default function Login({ state }: { state: string }) {
                 <div className="bg-card border border-border rounded-2xl p-8">
                     <form onSubmit={handleSubmit} className="space-y-5">
                         <div className="text-center py-5">
-                            <h1 className="text-2xl text-foreground">Welcome back</h1>
-                            <p className="text-muted-foreground text-sm mt-1">{isLoginState ? "Sign in to your" : "Create an"} Rank Pilot account</p>
+                            <h1 className="text-2xl text-foreground">{isLoginState ? "Welcome back" : "Create account"}</h1>
+                            <p className="text-muted-foreground text-sm mt-1">{isLoginState ? "Sign in to your" : "Create a"} Rank Pilot account</p>
                         </div>
 
                         {!isLoginState && (
-                            <label>
+                            <label className="block">
                                 <div className="block text-sm text-foreground mb-1.5">Name</div>
                                 <div className="relative">
                                     <User2Icon size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
@@ -48,7 +80,7 @@ export default function Login({ state }: { state: string }) {
                                 </div>
                             </label>
                         )}
-                        <label>
+                        <label className="block">
                             <div className="block text-sm text-foreground mb-1.5 mt-4">Email</div>
                             <div className="relative">
                                 <Mail size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
@@ -63,13 +95,14 @@ export default function Login({ state }: { state: string }) {
                             </div>
                         </label>
 
-                        <label>
+                        <label className="block">
                             <div className="block text-sm text-foreground mb-1.5 mt-4">Password</div>
                             <div className="relative">
                                 <Lock size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
                                 <input
                                     type="password"
                                     required
+                                    minLength={6}
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}
                                     placeholder="Enter your password"
@@ -92,7 +125,7 @@ export default function Login({ state }: { state: string }) {
 
                 <p className="text-center text-sm text-muted-foreground mt-6">
                     {isLoginState ? "Don't have an account?" : "Already have an account?"}
-                    <button onClick={() => setIsLoginState((prev) => !prev)} className="text-primary hover:underline font-medium pl-1">
+                    <button type="button" onClick={() => setIsLoginState((prev) => !prev)} className="text-primary hover:underline font-medium pl-1">
                         {isLoginState ? "Sign up" : "Sign in"}
                     </button>
                 </p>

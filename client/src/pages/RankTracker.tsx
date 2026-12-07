@@ -1,8 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
-import { Target, Plus, RefreshCw, Trash2, TrendingUp, TrendingDown, Minus, ExternalLink, Clock, Loader2, X, Search, Globe, AlertCircle, Eye, EyeOff, Filter, ArrowUpDown } from "lucide-react";
-import { dummyRankings } from "../assets/assets";
+import { Target, Plus, RefreshCw, Trash2, TrendingUp, TrendingDown, Minus, ExternalLink, Clock, Loader2, X, Search, Globe, AlertCircle, Eye, EyeOff, Filter, ArrowUpDown, Sparkles, Lightbulb } from "lucide-react";
+import toast from "react-hot-toast";
+import api from "../lib/api";
 
 interface KeywordItem {
     _id: string;
@@ -16,7 +17,17 @@ interface KeywordItem {
     active: boolean;
     lastChecked: string | null;
     status: string;
+    createdAt?: string;
     competitors: { position: number; url: string; domain: string; title: string; snippet: string }[];
+    prediction?: {
+        projected7d: number | null;
+        projected14d: number | null;
+        projected30d: number | null;
+        optimizedProjected30d: number | null;
+        trend: "improving" | "declining" | "stable";
+        confidence: number;
+    };
+    recommendations?: { priority: string; status: string }[];
 }
 
 export default function RankTracker() {
@@ -33,39 +44,79 @@ export default function RankTracker() {
     const [statusFilter, setStatusFilter] = useState("all");
     const [sortBy, setSortBy] = useState("newest");
 
-    const fetchKeywords = async () => {
-        setTimeout(() => {
-            setKeywords(dummyRankings);
-            setLoading(false);
-        }, 1000);
-    };
+    useEffect(() => {
+        let active = true;
+        api.get("/ranks")
+            .then(({ data }) => {
+                if (active) setKeywords(data.keywords || []);
+            })
+            .catch(() => {
+                if (active) toast.error("Failed to load tracked keywords");
+            })
+            .finally(() => {
+                if (active) setLoading(false);
+            });
+        return () => {
+            active = false;
+        };
+    }, []);
 
-    const handleAdd = async (e: React.SubmitEvent) => {
+    const handleAdd = async (e: React.FormEvent) => {
         e.preventDefault();
+        setAddError("");
         setAdding(true);
-        setTimeout(() => {
+        try {
+            const { data } = await api.post("/ranks", { keyword: newKeyword, url: newUrl });
+            setKeywords((prev) => [data.tracking, ...prev]);
             setShowAddModal(false);
+            setNewKeyword("");
+            setNewUrl("");
+            toast.success("Keyword added with prediction & optimization plan!");
+        } catch (err: unknown) {
+            const msg =
+                (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+                "Failed to add keyword";
+            setAddError(msg);
+        } finally {
             setAdding(false);
-        }, 1000);
+        }
     };
 
     const handleRefresh = async (id: string) => {
         setRefreshing(id);
-        setTimeout(() => {
+        try {
+            const { data } = await api.post(`/ranks/${id}/refresh`);
+            setKeywords((prev) => prev.map((k) => (k._id === id ? data.tracking : k)));
+            toast.success("Rank check & prediction updated");
+        } catch {
+            toast.error("Failed to refresh ranking");
+        } finally {
             setRefreshing(null);
-        }, 1000);
+        }
     };
 
     const handleDelete = async (id: string) => {
         if (!confirm("Delete this keyword tracking?")) return;
         setDeleting(id);
-        setTimeout(() => {
+        try {
+            await api.delete(`/ranks/${id}`);
+            setKeywords((prev) => prev.filter((k) => k._id !== id));
+            toast.success("Keyword removed");
+        } catch {
+            toast.error("Failed to delete keyword");
+        } finally {
             setDeleting(null);
-        }, 1000);
+        }
     };
 
     const handleToggle = async (id: string) => {
-        console.log(id);
+        try {
+            const { data } = await api.patch(`/ranks/${id}/toggle`);
+            setKeywords((prev) => prev.map((k) => (k._id === id ? data.tracking : k)));
+            toast.success(data.tracking.active ? "Tracking resumed" : "Tracking paused");
+        } catch {
+            toast.error("Failed to toggle tracking");
+        }
     };
 
     const getPositionBadge = (pos: number | null) => {
@@ -85,7 +136,11 @@ export default function RankTracker() {
     let processedData = [...keywords];
 
     if (searchQuery) {
-        processedData = processedData.filter((k) => k.keyword.toLowerCase().includes(searchQuery.toLowerCase()) || k.domain.toLowerCase().includes(searchQuery.toLowerCase()));
+        processedData = processedData.filter(
+            (k) =>
+                k.keyword.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                k.domain.toLowerCase().includes(searchQuery.toLowerCase())
+        );
     }
 
     if (statusFilter !== "all") {
@@ -109,20 +164,16 @@ export default function RankTracker() {
         return 0;
     });
 
-    useEffect(() => {
-        (async () => await fetchKeywords())();
-    }, []);
-
     return (
-        <div className="min-h-scree pt-16 md:pt-24 bg-background">
+        <div className="min-h-screen pt-16 md:pt-24 bg-background">
             <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
                 {/* Header */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
                     <div>
                         <h1 className="text-2xl sm:text-3xl font-medium text-foreground">
-                            <span className="gradient-text">Rank Tracker</span>
+                            <span className="gradient-text">Rank Tracker</span> & Predictions
                         </h1>
-                        <p className="text-muted-foreground text-sm mt-1">Track your keyword rankings on Google — updated daily.</p>
+                        <p className="text-muted-foreground text-sm mt-1">Monitor keyword positions, forecast 30-day rank trajectories, and apply optimization fixes.</p>
                     </div>
                     <button onClick={() => setShowAddModal(true)} className="bg-primary px-5 py-2.5 rounded-xl text-sm font-semibold text-primary-foreground hover:opacity-90 transition-opacity flex items-center gap-2 self-start" id="add-keyword-btn" style={{ color: "var(--background)" }}>
                         <Plus size={18} />
@@ -141,32 +192,18 @@ export default function RankTracker() {
                         <div className="glass rounded-xl px-4 py-2.5 flex items-center gap-2">
                             <Filter size={16} className="text-muted-foreground" />
                             <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="bg-transparent text-sm text-foreground outline-none appearance-none pr-4 cursor-pointer">
-                                <option value="all" className="bg-background">
-                                    All Status
-                                </option>
-                                <option value="active" className="bg-background">
-                                    Active
-                                </option>
-                                <option value="paused" className="bg-background">
-                                    Paused
-                                </option>
+                                <option value="all" className="bg-background">All Status</option>
+                                <option value="active" className="bg-background">Active</option>
+                                <option value="paused" className="bg-background">Paused</option>
                             </select>
                         </div>
                         <div className="glass rounded-xl px-4 py-2.5 flex items-center gap-2">
                             <ArrowUpDown size={16} className="text-muted-foreground" />
                             <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} className="bg-transparent text-sm text-foreground outline-none appearance-none pr-4 cursor-pointer">
-                                <option value="newest" className="bg-background">
-                                    Newest First
-                                </option>
-                                <option value="rank_asc" className="bg-background">
-                                    Highest Ranked
-                                </option>
-                                <option value="rank_desc" className="bg-background">
-                                    Lowest Ranked
-                                </option>
-                                <option value="change" className="bg-background">
-                                    Biggest Gain
-                                </option>
+                                <option value="newest" className="bg-background">Newest First</option>
+                                <option value="rank_asc" className="bg-background">Highest Ranked</option>
+                                <option value="rank_desc" className="bg-background">Lowest Ranked</option>
+                                <option value="change" className="bg-background">Biggest Gain</option>
                             </select>
                         </div>
                     </div>
@@ -174,14 +211,14 @@ export default function RankTracker() {
 
                 {/* Keywords List */}
                 {loading ? (
-                    <div className="flex items-center justify-center py-30">
+                    <div className="flex items-center justify-center py-24">
                         <div className="size-7 border-2 border-primary border-t-transparent rounded-full animate-spin" />
                     </div>
                 ) : processedData.length === 0 ? (
                     <div className="glass rounded-2xl p-12 text-center">
                         <Target size={48} className="mx-auto text-muted-foreground mb-4 opacity-50" />
                         <h3 className="text-lg font-semibold text-foreground mb-2">No keywords tracked yet</h3>
-                        <p className="text-sm text-muted-foreground mb-6">Add your first keyword and URL to start tracking your Google rankings.</p>
+                        <p className="text-sm text-muted-foreground mb-6">Add your first keyword and URL to start tracking rankings, predictions, and optimization advice.</p>
                         <button onClick={() => setShowAddModal(true)} className="bg-primary px-5 py-2.5 rounded-xl text-sm font-semibold text-primary-foreground hover:opacity-90 transition-opacity" style={{ color: "var(--background)" }}>
                             Track Your First Keyword
                         </button>
@@ -191,11 +228,11 @@ export default function RankTracker() {
                         {processedData.map((kw) => {
                             const posBadge = getPositionBadge(kw.currentPosition);
                             const change = getChangeIndicator(kw.positionChange);
+                            const pendingTips = kw.recommendations?.filter((r) => r.status !== "applied").length || 0;
 
                             return (
                                 <div key={kw._id} className={`glass rounded-xl p-5 hover:bg-muted/50 transition-all ${!kw.active ? "opacity-50" : ""}`}>
                                     <div className="flex flex-col lg:flex-row lg:items-center gap-4">
-                                        {/* Rank badge */}
                                         <div className="flex items-center gap-4 lg:w-32 shrink-0">
                                             {kw.status === "checking" ? (
                                                 <div className="w-16 h-16 rounded-xl glass flex items-center justify-center">
@@ -216,10 +253,17 @@ export default function RankTracker() {
                                         </div>
 
                                         <div className="flex-1 min-w-0">
-                                            <Link to={`/rank/${kw._id}`} className="text-base font-semibold text-foreground hover:text-primary transition-colors block truncate">
-                                                "{kw.keyword}"
-                                            </Link>
-                                            <div className="flex items-center gap-2 mt-1">
+                                            <div className="flex items-center gap-2 flex-wrap">
+                                                <Link to={`/rank/${kw._id}`} className="text-base font-semibold text-foreground hover:text-primary transition-colors truncate">
+                                                    "{kw.keyword}"
+                                                </Link>
+                                                {kw.prediction?.trend && (
+                                                    <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium capitalize ${kw.prediction.trend === "improving" ? "bg-emerald-500/15 text-emerald-500" : kw.prediction.trend === "declining" ? "bg-danger/15 text-danger" : "bg-accent/15 text-accent"}`}>
+                                                        {kw.prediction.trend}
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <div className="flex items-center gap-2 mt-1 flex-wrap">
                                                 <Globe size={12} className="text-muted-foreground" />
                                                 <span className="text-sm text-muted-foreground truncate">{kw.domain}</span>
                                                 {kw.currentPage && <span className="text-xs text-muted-foreground bg-muted px-2 py-0.5 rounded-full">Page {kw.currentPage}</span>}
@@ -232,15 +276,29 @@ export default function RankTracker() {
                                             )}
                                         </div>
 
-                                        {/* Stats */}
+                                        {/* Stats + Prediction + Optimization */}
                                         {kw.status === "completed" && (
-                                            <div className="hidden md:flex items-center gap-5">
+                                            <div className="hidden md:flex items-center gap-6">
                                                 <div className="text-center">
-                                                    <p className="text-sm font-bold text-primary">{kw.bestPosition || "—"}</p>
+                                                    <p className="text-sm font-bold text-primary">{kw.bestPosition ? `#${kw.bestPosition}` : "—"}</p>
                                                     <p className="text-[10px] text-muted-foreground">Best</p>
                                                 </div>
                                                 <div className="text-center">
-                                                    <p className="text-sm font-bold text-accent">{kw.competitors?.length || 0}</p>
+                                                    <p className="text-sm font-bold text-accent flex items-center justify-center gap-1">
+                                                        <Sparkles size={12} />
+                                                        {kw.prediction?.projected30d ? `#${kw.prediction.projected30d}` : "—"}
+                                                    </p>
+                                                    <p className="text-[10px] text-muted-foreground">30d Forecast</p>
+                                                </div>
+                                                <div className="text-center">
+                                                    <p className="text-sm font-bold text-emerald-500 flex items-center justify-center gap-1">
+                                                        <Lightbulb size={12} />
+                                                        {pendingTips}
+                                                    </p>
+                                                    <p className="text-[10px] text-muted-foreground">Opt. Tips</p>
+                                                </div>
+                                                <div className="text-center">
+                                                    <p className="text-sm font-bold text-foreground">{kw.competitors?.length || 0}</p>
                                                     <p className="text-[10px] text-muted-foreground">Competitors</p>
                                                 </div>
                                             </div>
@@ -248,7 +306,7 @@ export default function RankTracker() {
 
                                         {/* Actions */}
                                         <div className="flex items-center gap-1.5 shrink-0">
-                                            <Link to={`/rank/${kw._id}`} className="p-2 rounded-lg hover:bg-muted text-muted-foreground hover:text-primary transition-all" title="View Details">
+                                            <Link to={`/rank/${kw._id}`} className="p-2 rounded-lg hover:bg-muted text-muted-foreground hover:text-primary transition-all" title="View Prediction & Optimization">
                                                 <ExternalLink size={16} />
                                             </Link>
                                             <button onClick={() => handleRefresh(kw._id)} disabled={refreshing === kw._id || kw.status === "checking"} className="p-2 rounded-lg hover:bg-muted text-muted-foreground hover:text-primary transition-all disabled:opacity-30" title="Refresh Ranking">
@@ -334,7 +392,7 @@ export default function RankTracker() {
                             </div>
 
                             <div className="bg-primary/5 border border-primary/20 rounded-xl p-3 text-xs text-muted-foreground">
-                                <p>💡 We'll search Google for your keyword, find your website's position (up to page 5), and track it daily.</p>
+                                <p>💡 We'll check your site's SERP rank, audit keyword placement on your page, generate a 30-day rank prediction, and prioritize optimization recommendations.</p>
                             </div>
 
                             <button type="submit" disabled={adding} className="w-full py-3 rounded-xl bg-primary font-semibold text-sm text-primary-foreground flex items-center justify-center gap-2 hover:opacity-90 transition-opacity disabled:opacity-50" style={{ color: "var(--background)" }}>

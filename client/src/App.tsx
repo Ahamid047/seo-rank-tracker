@@ -22,8 +22,8 @@ export default function App() {
             {!hideNavbar && <Navbar />}
             <Routes>
                 <Route path="/" element={<Home />} />
-                <Route path="/login" element={<Login state="login" />} />
-                <Route path="/register" element={<Login state="register" />} />
+                <Route path="/login" element={<Login key="login" state="login" />} />
+                <Route path="/register" element={<Login key="register" state="register" />} />
                 <Route element={<ProtectedRoute />}>
                     <Route path="/dashboard" element={<Dashboard />} />
                     <Route path="/analyze" element={<Analyze />} />

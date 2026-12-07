@@ -1,44 +1,71 @@
 /* eslint-disable react-hooks/exhaustive-deps */
-/* eslint-disable @typescript-eslint/no-explicit-any */
 import { useState, useEffect, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { SearchIcon, GlobeIcon, FileSearchIcon, BrainIcon, CheckCircleIcon, AlertCircle, Loader2, ArrowRightIcon } from "lucide-react";
+import toast from "react-hot-toast";
+import api from "../lib/api";
+import { useAuth } from "../context/AuthContext";
 
 const STEPS = [
-    { icon: <GlobeIcon size={22} />, label: "Connecting to browser", desc: "Creating cloud browser session..." },
-    { icon: <FileSearchIcon size={22} />, label: "Scanning website", desc: "Extracting meta tags, links, images..." },
-    { icon: <BrainIcon size={22} />, label: "AI Analysis", desc: "Gemini is analyzing your SEO data..." },
+    { icon: <GlobeIcon size={22} />, label: "Connecting to site", desc: "Fetching live HTML and response headers..." },
+    { icon: <FileSearchIcon size={22} />, label: "Scanning website", desc: "Extracting meta tags, headings, links, images..." },
+    { icon: <BrainIcon size={22} />, label: "SEO & Optimization Audit", desc: "Scoring technical health & generating recommendations..." },
     { icon: <CheckCircleIcon size={22} />, label: "Report Ready", desc: "Your SEO report is complete!" },
 ];
 
 export default function Analyze() {
-    const [url, setUrl] = useState("");
+    const [searchParams] = useSearchParams();
+    const [url, setUrl] = useState(() => searchParams.get("url") || "");
     const [analyzing, setAnalyzing] = useState(false);
     const [currentStep, setCurrentStep] = useState(0);
     const [error, setError] = useState("");
-    const [searchParams] = useSearchParams();
-    const pollRef = useRef<any>(null);
+    const timerRefs = useRef<number[]>([]);
 
+    const { setUser } = useAuth();
     const navigate = useNavigate();
 
-    const handleAnalyze = async (submitUrl?: string) => {
-        const targetUrl = submitUrl || url;
-        if (!targetUrl.trim()) return;
+    const clearTimers = () => {
+        timerRefs.current.forEach((t) => window.clearTimeout(t));
+        timerRefs.current = [];
+    };
 
+    const handleAnalyze = async (submitUrl?: string) => {
+        const targetUrl = (submitUrl || url).trim();
+        if (!targetUrl) return;
+
+        clearTimers();
         setError("");
         setAnalyzing(true);
         setCurrentStep(0);
 
-        setTimeout(() => setCurrentStep(1), 1000);
-        setTimeout(() => setCurrentStep(2), 3000);
-        setTimeout(() => setCurrentStep(3), 6000);
-        setTimeout(() => {
+        timerRefs.current.push(window.setTimeout(() => setCurrentStep(1), 600));
+        timerRefs.current.push(window.setTimeout(() => setCurrentStep(2), 1600));
+
+        try {
+            const { data } = await api.post("/analysis", { url: targetUrl });
+            clearTimers();
+            setCurrentStep(3);
+            if (data.user) {
+                setUser(data.user);
+            }
+            toast.success("SEO analysis completed!");
+            window.setTimeout(() => {
+                setAnalyzing(false);
+                navigate(`/report/${data.analysis._id}`);
+            }, 500);
+        } catch (err: unknown) {
+            clearTimers();
             setAnalyzing(false);
-            navigate(`/report/id123`);
-        }, 8000);
+            const msg =
+                (err as { response?: { data?: { message?: string } }; message?: string })?.response?.data?.message ||
+                (err as { message?: string })?.message ||
+                "Failed to analyze website";
+            setError(msg);
+            toast.error(msg);
+        }
     };
 
-    const handleSubmit = (e: React.SubmitEvent) => {
+    const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
         handleAnalyze();
     };
@@ -46,14 +73,11 @@ export default function Analyze() {
     useEffect(() => {
         const prefillUrl = searchParams.get("url");
         if (prefillUrl) {
-            (() => setUrl(prefillUrl))();
-            // Auto-start if URL is provided
-            setTimeout(() => handleAnalyze(prefillUrl), 500);
+            const t = window.setTimeout(() => handleAnalyze(prefillUrl), 300);
+            timerRefs.current.push(t);
         }
 
-        return () => {
-            if (pollRef.current) clearInterval(pollRef.current);
-        };
+        return () => clearTimers();
     }, []);
 
     return (
@@ -65,7 +89,7 @@ export default function Analyze() {
                             <h1 className="text-3xl sm:text-4xl font-medium text-foreground mb-3">
                                 Analyze <span className="gradient-text">Any Website</span>
                             </h1>
-                            <p className="text-muted-foreground">Enter a URL to get a comprehensive AI-powered SEO audit report.</p>
+                            <p className="text-muted-foreground">Enter a URL to get a comprehensive SEO audit & optimization plan.</p>
                         </div>
 
                         {error && (
@@ -99,56 +123,41 @@ export default function Analyze() {
                             Examples:{" "}
                             {["github.com", "stripe.com", "vercel.com"].map((ex, i) => (
                                 <span key={ex}>
-                                    <button
-                                        onClick={() => {
-                                            setUrl(ex);
-                                        }}
-                                        className="text-primary hover:underline"
-                                    >
+                                    <button type="button" onClick={() => setUrl(ex)} className="text-primary hover:underline mx-1">
                                         {ex}
                                     </button>
-                                    {i < 2 ? ", " : ""}
+                                    {i < 2 && "·"}
                                 </span>
                             ))}
                         </div>
                     </div>
                 ) : (
-                    <div>
-                        {/* Analyzing State */}
-                        <div className="text-center mb-12">
-                            <h2 className="text-2xl font-medium text-foreground">Analyzing Your Website</h2>
-                            <div className="flex justify-center items-center gap-2 mt-2">
-                                <Loader2 size={16} className="text-primary/60 mt-0.5 animate-spin" />
-                                <p className="text-muted-foreground sm:text-lg">{url}</p>
-                            </div>
+                    <div className="glass rounded-2xl p-8 max-w-xl mx-auto mt-16">
+                        <div className="text-center mb-8">
+                            <Loader2 size={40} className="animate-spin text-primary mx-auto mb-3" />
+                            <h2 className="text-xl font-semibold text-foreground">Analyzing {url}</h2>
+                            <p className="text-xs text-muted-foreground mt-1">Running live HTML crawl and SEO checks...</p>
                         </div>
 
-                        {/* Progress Steps */}
-                        <div className="max-w-md mx-auto space-y-4">
+                        <div className="space-y-4">
                             {STEPS.map((step, i) => {
-                                const isComplete = i < currentStep;
-                                const isCurrent = i === currentStep;
-                                const isPending = i > currentStep;
-
+                                const done = i < currentStep;
+                                const active = i === currentStep;
                                 return (
-                                    <div key={step.label} className={`flex items-center gap-4 p-4 rounded-xl transition-all ${isCurrent ? "glass-strong border-primary/30" : isComplete ? "glass opacity-60" : "glass opacity-30"}`}>
-                                        <div
-                                            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${isComplete ? "bg-success/15 text-success" : isCurrent ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}
-                                            style={isCurrent ? { color: "var(--background)" } : {}}
-                                        >
-                                            {isComplete ? <CheckCircleIcon size={20} /> : step.icon}
+                                    <div key={step.label} className={`flex items-center gap-4 p-4 rounded-xl border transition-all ${active ? "border-primary/40 bg-primary/5" : done ? "border-success/30 bg-success/5" : "border-border opacity-50"}`}>
+                                        <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${done ? "text-success" : active ? "text-primary" : "text-muted-foreground"}`}>
+                                            {step.icon}
                                         </div>
                                         <div className="flex-1">
-                                            <p className={`text-sm font-medium ${isPending ? "text-muted-foreground" : "text-foreground"}`}>{step.label}</p>
+                                            <p className="text-sm font-medium text-foreground">{step.label}</p>
                                             <p className="text-xs text-muted-foreground">{step.desc}</p>
                                         </div>
-                                        {isCurrent && <div className="w-5 h-5 border-2 border-primary border-t-transparent rounded-full animate-spin shrink-0" />}
+                                        {active && <Loader2 size={16} className="animate-spin text-primary" />}
+                                        {done && <CheckCircleIcon size={16} className="text-success" />}
                                     </div>
                                 );
                             })}
                         </div>
-
-                        <p className="text-center text-xs text-muted-foreground mt-8">This may take 15-30 seconds depending on the website.</p>
                     </div>
                 )}
             </div>

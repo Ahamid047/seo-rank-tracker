@@ -1,8 +1,9 @@
 import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import { Clock, Trash2, ExternalLink, Search, AlertCircle, Loader2, Filter, ArrowUpDown } from "lucide-react";
+import toast from "react-hot-toast";
 import ScoreGauge from "../components/ScoreGauge";
-import { dummyAnalysisData } from "../assets/assets";
+import api from "../lib/api";
 
 interface AnalysisItem {
     _id: string;
@@ -28,21 +29,39 @@ export default function History() {
     const [statusFilter, setStatusFilter] = useState("all");
     const [sortBy, setSortBy] = useState("newest");
 
-    const fetchAnalyses = async () => {
-        setLoading(true);
-        setTimeout(() => {
-            setAnalyses(dummyAnalysisData);
-            setTotalPages(1);
-            setLoading(false);
-        }, 1000);
-    };
+    useEffect(() => {
+        let active = true;
+        api.get("/analysis", {
+            params: { page, limit: 12, search: searchQuery, status: statusFilter, sort: sortBy },
+        })
+            .then(({ data }) => {
+                if (!active) return;
+                setAnalyses(data.analyses || []);
+                setTotalPages(data.totalPages || 1);
+            })
+            .catch(() => {
+                if (active) toast.error("Failed to load analysis history");
+            })
+            .finally(() => {
+                if (active) setLoading(false);
+            });
+        return () => {
+            active = false;
+        };
+    }, [page, statusFilter, sortBy, searchQuery]);
 
     const handleDelete = async (id: string) => {
         if (!confirm("Delete this analysis?")) return;
         setDeleting(id);
-        setTimeout(() => {
+        try {
+            await api.delete(`/analysis/${id}`);
+            setAnalyses((prev) => prev.filter((item) => item._id !== id));
+            toast.success("Analysis deleted");
+        } catch {
+            toast.error("Failed to delete analysis");
+        } finally {
             setDeleting(null);
-        }, 1000);
+        }
     };
 
     const getScoreClass = (s: number) => {
@@ -50,33 +69,6 @@ export default function History() {
         if (s >= 50) return "score-medium";
         return "score-poor";
     };
-
-    let processedData = [...analyses];
-
-    if (searchQuery) {
-        processedData = processedData.filter((a) => a.url.toLowerCase().includes(searchQuery.toLowerCase()));
-    }
-
-    if (statusFilter !== "all") {
-        processedData = processedData.filter((a) => a.status === statusFilter);
-    }
-
-    processedData.sort((a, b) => {
-        if (sortBy === "newest") {
-            return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-        } else if (sortBy === "oldest") {
-            return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-        } else if (sortBy === "score_high") {
-            return b.overallScore - a.overallScore;
-        } else if (sortBy === "score_low") {
-            return a.overallScore - b.overallScore;
-        }
-        return 0;
-    });
-
-    useEffect(() => {
-        (async () => await fetchAnalyses())();
-    }, [page]);
 
     return (
         <div className="min-h-screen pt-16 md:pt-24 bg-background">
@@ -98,42 +90,26 @@ export default function History() {
                 <div className="mb-6 flex flex-col md:flex-row gap-3" style={{ animationDelay: "100ms" }}>
                     <div className="glass rounded-xl px-4 py-2.5 flex items-center gap-2 flex-1">
                         <Search size={18} className="text-muted-foreground" />
-                        <input type="text" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Search by URL..." className="bg-transparent text-sm text-foreground placeholder-muted-foreground outline-none flex-1" id="history-search-input" />
+                        <input type="text" value={searchQuery} onChange={(e) => { setPage(1); setSearchQuery(e.target.value); }} placeholder="Search by URL..." className="bg-transparent text-sm text-foreground placeholder-muted-foreground outline-none flex-1" id="history-search-input" />
                     </div>
 
                     <div className="flex gap-3">
                         <div className="glass rounded-xl px-4 py-2.5 flex items-center gap-2">
                             <Filter size={16} className="text-muted-foreground" />
-                            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="bg-transparent text-sm text-foreground outline-none appearance-none pr-4 cursor-pointer">
-                                <option value="all" className="bg-background">
-                                    All Status
-                                </option>
-                                <option value="completed" className="bg-background">
-                                    Completed
-                                </option>
-                                <option value="processing" className="bg-background">
-                                    Processing
-                                </option>
-                                <option value="failed" className="bg-background">
-                                    Failed
-                                </option>
+                            <select value={statusFilter} onChange={(e) => { setPage(1); setStatusFilter(e.target.value); }} className="bg-transparent text-sm text-foreground outline-none appearance-none pr-4 cursor-pointer">
+                                <option value="all" className="bg-background">All Status</option>
+                                <option value="completed" className="bg-background">Completed</option>
+                                <option value="processing" className="bg-background">Processing</option>
+                                <option value="failed" className="bg-background">Failed</option>
                             </select>
                         </div>
                         <div className="glass rounded-xl px-4 py-2.5 flex items-center gap-2">
                             <ArrowUpDown size={16} className="text-muted-foreground" />
-                            <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} className="bg-transparent text-sm text-foreground outline-none appearance-none pr-4 cursor-pointer">
-                                <option value="newest" className="bg-background">
-                                    Newest First
-                                </option>
-                                <option value="oldest" className="bg-background">
-                                    Oldest First
-                                </option>
-                                <option value="score_high" className="bg-background">
-                                    Highest Score
-                                </option>
-                                <option value="score_low" className="bg-background">
-                                    Lowest Score
-                                </option>
+                            <select value={sortBy} onChange={(e) => { setPage(1); setSortBy(e.target.value); }} className="bg-transparent text-sm text-foreground outline-none appearance-none pr-4 cursor-pointer">
+                                <option value="newest" className="bg-background">Newest First</option>
+                                <option value="oldest" className="bg-background">Oldest First</option>
+                                <option value="score_high" className="bg-background">Highest Score</option>
+                                <option value="score_low" className="bg-background">Lowest Score</option>
                             </select>
                         </div>
                     </div>
@@ -141,10 +117,10 @@ export default function History() {
 
                 {/* List */}
                 {loading ? (
-                    <div className="flex items-center justify-center py-30">
+                    <div className="flex items-center justify-center py-24">
                         <div className="size-7 border-2 border-primary border-t-transparent rounded-full animate-spin" />
                     </div>
-                ) : processedData.length === 0 ? (
+                ) : analyses.length === 0 ? (
                     <div className="glass rounded-2xl p-12 text-center">
                         <Search size={48} className="mx-auto text-muted-foreground mb-4 opacity-50" />
                         <h3 className="text-lg font-semibold text-foreground mb-2">{searchQuery ? "No matching analyses" : "No analyses yet"}</h3>
@@ -152,9 +128,8 @@ export default function History() {
                     </div>
                 ) : (
                     <div className="space-y-3" style={{ animationDelay: "200ms" }}>
-                        {processedData.map((a) => (
+                        {analyses.map((a) => (
                             <div key={a._id} className="glass rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center gap-4 hover:bg-muted/50 transition-all group">
-                                {/* Score */}
                                 <div className="shrink-0">
                                     {a.status === "completed" ? (
                                         <ScoreGauge score={a.overallScore} size={52} strokeWidth={4} />
@@ -169,7 +144,6 @@ export default function History() {
                                     )}
                                 </div>
 
-                                {/* URL + Meta */}
                                 <div className="flex-1 min-w-0">
                                     <Link to={`/report/${a._id}`} className="text-sm font-medium text-foreground hover:text-primary transition-colors truncate block">
                                         {(() => {
@@ -190,7 +164,6 @@ export default function History() {
                                     </div>
                                 </div>
 
-                                {/* Category scores */}
                                 {a.status === "completed" && (
                                     <div className="hidden lg:grid grid-cols-4 gap-4">
                                         {[
@@ -207,7 +180,6 @@ export default function History() {
                                     </div>
                                 )}
 
-                                {/* Actions */}
                                 <div className="flex items-center gap-2 shrink-0">
                                     <Link to={`/report/${a._id}`} className="p-2 rounded-lg hover:bg-muted text-muted-foreground hover:text-primary transition-all" title="View Report">
                                         <ExternalLink size={16} />
@@ -221,7 +193,6 @@ export default function History() {
                     </div>
                 )}
 
-                {/* Pagination */}
                 {totalPages > 1 && (
                     <div className="flex items-center justify-center gap-2 mt-8">
                         <button onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page === 1} className="px-4 py-2 rounded-xl glass text-sm text-foreground disabled:opacity-30 hover:bg-muted/50 transition-all">
